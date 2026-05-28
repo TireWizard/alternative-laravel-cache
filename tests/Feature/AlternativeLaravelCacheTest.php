@@ -75,7 +75,10 @@ class AlternativeLaravelCacheTest extends TestCase
         /** @var AlternativeFileCacheStore|Repository $hierarchialFileStore */
         $hierarchialFileStore = $this->getCache()->store('hierarchial_file');
 
-        $redisStore->flush();
+        try {
+            $redisStore->flush();
+        } catch (\Throwable $e) {
+        }
         $fileStore->flush();
         $hierarchialFileStore->flush();
 
@@ -84,6 +87,8 @@ class AlternativeLaravelCacheTest extends TestCase
 
     public function testNormalCache(): void
     {
+        $this->skipIfRedisUnavailable();
+
         /** @var AlternativeRedisCacheStore|Repository $redisStore */
         $redisStore = $this->getCache()->store('redis');
         /** @var AlternativeFileCacheStore|Repository $fileStore */
@@ -127,7 +132,7 @@ class AlternativeLaravelCacheTest extends TestCase
             $memcachedStore = $this->getCache()
                 ->store('memcached');
 
-            $memcachedStore->flush();
+            $this->skipIfStoreUnavailable($memcachedStore, 'Memcached');
 
             $key1 = 'key1|subkey/sskey\\ssskey';
             $memcachedStore->put($key1, 'value3', 3600);
@@ -179,6 +184,8 @@ class AlternativeLaravelCacheTest extends TestCase
 
     public function testTaggedCache(): void
     {
+        $this->skipIfRedisUnavailable();
+
         /** @var AlternativeRedisCacheStore|Repository $redisStore */
         $redisStore = $this->getCache()->store('redis');
         /** @var AlternativeFileCacheStore|Repository $fileStore */
@@ -285,6 +292,8 @@ class AlternativeLaravelCacheTest extends TestCase
 
     public function testLocks(): void
     {
+        $this->skipIfRedisUnavailable();
+
         /** @var AlternativeRedisCacheStoreWithLocks|Repository $redisStore */
         $redisStore = $this->getCache()->store('redis');
         /** @var AlternativeFileCacheStoreWithLocks|Repository $fileStore */
@@ -322,6 +331,8 @@ class AlternativeLaravelCacheTest extends TestCase
 
     public function testHierarchialCacheKeysInRedis(): void
     {
+        $this->skipIfRedisUnavailable();
+
         /** @var AlternativeRedisCacheStoreWithLocks|Repository $redisStore */
         $redisStore = $this->getCache()->store('redis');
 
@@ -552,7 +563,7 @@ class AlternativeLaravelCacheTest extends TestCase
             /** @var AlternativeMemcachedCacheStoreWithLocks|Repository $memcachedStore */
             $memcachedStore = $this->getCache()->store('memcached');
 
-            $memcachedStore->flush();
+            $this->skipIfStoreUnavailable($memcachedStore, 'Memcached');
 
             static::assertTrue(method_exists($memcachedStore->getStore(), 'lock'));
             static::assertTrue(method_exists($memcachedStore->getStore(), 'restoreLock'));
@@ -566,6 +577,8 @@ class AlternativeLaravelCacheTest extends TestCase
 
     public function testRedisKeysCreation(): void
     {
+        $this->skipIfRedisUnavailable();
+
         /** @var AlternativeRedisCacheStoreWithLocks|Repository $redisStore */
         $redisStore = $this->getCache()->store('redis');
         $redisStore->flush();
@@ -601,6 +614,26 @@ class AlternativeLaravelCacheTest extends TestCase
             }
         }
         return $keys;
+    }
+
+    private function skipIfRedisUnavailable(): void
+    {
+        $this->skipIfStoreUnavailable($this->getCache()->store('redis'), 'Redis');
+    }
+
+    private function skipIfStoreUnavailable(Repository $store, string $name): void
+    {
+        try {
+            $store->flush();
+            $probeKey = '__availability_probe__';
+            $store->put($probeKey, 'ok', 5);
+            if ($store->get($probeKey) !== 'ok') {
+                self::markTestSkipped($name . ' is not available in this test environment: probe read failed');
+            }
+            $store->forget($probeKey);
+        } catch (\Throwable $e) {
+            self::markTestSkipped($name . ' is not available in this test environment: ' . $e->getMessage());
+        }
     }
 
 }

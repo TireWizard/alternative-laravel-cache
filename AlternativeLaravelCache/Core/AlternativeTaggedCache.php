@@ -50,6 +50,24 @@ class AlternativeTaggedCache extends TaggedCache
         return parent::put($key, $value, $ttl);
     }
 
+    public function get($key, $default = null): mixed
+    {
+        $this->sendTagsToStore();
+        return parent::get($key, $default);
+    }
+
+    public function many(array $keys)
+    {
+        $this->sendTagsToStore();
+        return parent::many($keys);
+    }
+
+    public function has($key): bool
+    {
+        $this->sendTagsToStore();
+        return parent::has($key);
+    }
+
     /**
      * Store multiple items in the cache for a given number of minutes.
      *
@@ -74,6 +92,37 @@ class AlternativeTaggedCache extends TaggedCache
     {
         $this->sendTagsToStore();
         return parent::forever($key, $value);
+    }
+
+    public function forget($key)
+    {
+        $this->sendTagsToStore();
+        return parent::forget($key);
+    }
+
+    public function increment($key, $value = 1)
+    {
+        $this->sendTagsToStore();
+        return parent::increment($key, $value);
+    }
+
+    public function decrement($key, $value = 1)
+    {
+        $this->sendTagsToStore();
+        return parent::decrement($key, $value);
+    }
+
+    public function flush()
+    {
+        $tags = $this->tags->getKeys();
+        $flushed = parent::flush();
+        if ($flushed) {
+            /** @var AlternativeCacheStore $store */
+            $store = $this->getStore();
+            $store->purgeMemoByTags($tags);
+        }
+
+        return $flushed;
     }
 
     /**

@@ -58,6 +58,11 @@ abstract class AlternativeCacheStore extends TaggableStore
     protected $tags;
 
     /**
+     * @var array<string, array{value: mixed, tags: array<int, string>}>
+     */
+    private array $memo = [];
+
+    /**
      * @param mixed $db - something like \Illuminate\Redis\Database
      * @param string $prefix
      * @param string|null $connection - connection name to use (if applicable)
@@ -138,12 +143,26 @@ abstract class AlternativeCacheStore extends TaggableStore
      */
     public function get($key)
     {
+        $tags = $this->_pullTags();
         if (is_array($key)) {
-            return $this->many($key);
+            return $this->manyWithTags($key, $tags);
         }
-        $this->_pullTags();
-        $item = $this->getWrappedConnection()->getItem($this->itemKey($key));
-        return $this->decodeItem($item);
+
+        $memoKey = $this->itemKey($key);
+        if (array_key_exists($memoKey, $this->memo)) {
+            return $this->memo[$memoKey]['value'];
+        }
+
+        $item = $this->getWrappedConnection()->getItem($memoKey);
+        $value = $this->decodeItem($item);
+        if ($value !== null) {
+            $this->memo[$memoKey] = [
+                'value' => $value,
+                'tags' => $tags ?? [],
+            ];
+        }
+
+        return $value;
     }
 
     /**
@@ -158,9 +177,7 @@ abstract class AlternativeCacheStore extends TaggableStore
      */
     public function many(array $keys)
     {
-        $this->_pullTags();
-        $items = $this->getWrappedConnection()->getItems(array_map([$this, 'itemKey'], $keys));
-        return array_map([$this, 'decodeItem'], $items);
+        return $this->manyWithTags($keys, $this->_pullTags());
     }
 
     /**
@@ -175,9 +192,21 @@ abstract class AlternativeCacheStore extends TaggableStore
      */
     public function put($key, $value, $ttl)
     {
-        return $this->getWrappedConnection()->save(
-            $this->newItem($key, $value, $this->_pullTags(), $ttl)
+        $tags = $this->_pullTags();
+        $memoKey = $this->itemKey($key);
+        unset($this->memo[$memoKey]);
+
+        $saved = $this->getWrappedConnection()->save(
+            $this->newItem($key, $value, $tags, $ttl)
         );
+        if ($saved) {
+            $this->memo[$memoKey] = [
+                'value' => $value,
+                'tags' => $tags ?? [],
+            ];
+        }
+
+        return $saved;
     }
 
     /**
@@ -196,9 +225,20 @@ abstract class AlternativeCacheStore extends TaggableStore
         }
         $tags = $this->_pullTags();
         foreach ($values as $key => $value) {
+            unset($this->memo[$this->itemKey($key)]);
             $this->getWrappedConnection()->saveDeferred($this->newItem($key, $value, $tags, $ttl));
         }
-        return $this->getWrappedConnection()->commit();
+        $saved = $this->getWrappedConnection()->commit();
+        if ($saved) {
+            foreach ($values as $key => $value) {
+                $this->memo[$this->itemKey($key)] = [
+                    'value' => $value,
+                    'tags' => $tags ?? [],
+                ];
+            }
+        }
+
+        return $saved;
     }
 
     /**
@@ -213,12 +253,21 @@ abstract class AlternativeCacheStore extends TaggableStore
      */
     public function increment($key, $value = 1)
     {
-        $this->_pullTags();
-        $item = $this->getWrappedConnection()->getItem($this->itemKey($key));
+        $tags = $this->_pullTags();
+        $memoKey = $this->itemKey($key);
+        unset($this->memo[$memoKey]);
+        $item = $this->getWrappedConnection()->getItem($memoKey);
         if ($item->isHit()) {
             $item->set((int)$item->get() + (int)$value);
-            $this->getWrappedConnection()->save($item);
-            return $item->get();
+            $saved = $this->getWrappedConnection()->save($item);
+            $newValue = $item->get();
+            if ($saved) {
+                $this->memo[$memoKey] = [
+                    'value' => $newValue,
+                    'tags' => $tags ?? [],
+                ];
+            }
+            return $newValue;
         }
         return false;
     }
@@ -235,12 +284,21 @@ abstract class AlternativeCacheStore extends TaggableStore
      */
     public function decrement($key, $value = 1)
     {
-        $this->_pullTags();
-        $item = $this->getWrappedConnection()->getItem($this->itemKey($key));
+        $tags = $this->_pullTags();
+        $memoKey = $this->itemKey($key);
+        unset($this->memo[$memoKey]);
+        $item = $this->getWrappedConnection()->getItem($memoKey);
         if ($item->isHit()) {
             $item->set((int)$item->get() - (int)$value);
-            $this->getWrappedConnection()->save($item);
-            return $item->get();
+            $saved = $this->getWrappedConnection()->save($item);
+            $newValue = $item->get();
+            if ($saved) {
+                $this->memo[$memoKey] = [
+                    'value' => $newValue,
+                    'tags' => $tags ?? [],
+                ];
+            }
+            return $newValue;
         }
         return false;
     }
@@ -256,7 +314,45 @@ abstract class AlternativeCacheStore extends TaggableStore
      */
     public function forever($key, $value)
     {
-        return $this->getWrappedConnection()->save($this->newItem($key, $value, $this->_pullTags()));
+        $tags = $this->_pullTags();
+        $memoKey = $this->itemKey($key);
+        unset($this->memo[$memoKey]);
+
+        $saved = $this->getWrappedConnection()->save($this->newItem($key, $value, $tags));
+        if ($saved) {
+            $this->memo[$memoKey] = [
+                'value' => $value,
+                'tags' => $tags ?? [],
+            ];
+        }
+
+        return $saved;
+    }
+
+    /**
+     * Set the expiration of a cached item.
+     *
+     * @param string|\Stringable $key
+     * @param int $seconds
+     *
+     * @return bool
+     */
+    public function touch($key, $seconds)
+    {
+        $this->_pullTags();
+        $item = $this->getWrappedConnection()->getItem($this->itemKey($key));
+        if (!$item->isHit()) {
+            unset($this->memo[$this->itemKey($key)]);
+            return false;
+        }
+
+        $item->expiresAfter($seconds);
+        $saved = $this->getWrappedConnection()->save($item);
+        if (!$saved) {
+            unset($this->memo[$this->itemKey($key)]);
+        }
+
+        return $saved;
     }
 
     /**
@@ -270,7 +366,9 @@ abstract class AlternativeCacheStore extends TaggableStore
     public function forget($key)
     {
         $this->_pullTags();
-        return (bool)$this->getWrappedConnection()->deleteItem($this->itemKey($key));
+        $memoKey = $this->itemKey($key);
+        $this->purgeMemoByStorageKey($memoKey);
+        return (bool)$this->getWrappedConnection()->deleteItem($memoKey);
     }
 
     /**
@@ -282,11 +380,64 @@ abstract class AlternativeCacheStore extends TaggableStore
     {
         $tags = $this->_pullTags();
         if (empty($tags)) {
-            return (bool)$this->getWrappedConnection()->clear();
+            $flushed = (bool)$this->getWrappedConnection()->clear();
+            if ($flushed) {
+                $this->resetMemo();
+            }
+            return $flushed;
         }
 
-        /** @noinspection PhpUndefinedMethodInspection */
-        return (bool)$this->getWrappedConnection()->clearTags($tags);
+        $flushed = (bool)$this->getWrappedConnection()->invalidateTags($tags);
+        if ($flushed) {
+            $this->purgeMemoByTags($tags);
+        }
+        return $flushed;
+    }
+
+    public function resetMemo(): void
+    {
+        $this->memo = [];
+    }
+
+    public function purgeMemoByTags(array $tags): void
+    {
+        if (empty($tags)) {
+            return;
+        }
+
+        $tagLookup = array_fill_keys($tags, true);
+        foreach ($this->memo as $memoKey => $entry) {
+            foreach ($entry['tags'] as $tag) {
+                if (isset($tagLookup[$tag])) {
+                    unset($this->memo[$memoKey]);
+                    continue 2;
+                }
+            }
+        }
+    }
+
+    public function getMemoStats(): array
+    {
+        return [
+            'entries' => count($this->memo),
+            'bytes' => strlen(serialize($this->memo)),
+        ];
+    }
+
+    private function purgeMemoByStorageKey(string $memoKey): void
+    {
+        unset($this->memo[$memoKey]);
+
+        if (!$this->getWrappedConnection() instanceof HierarchicalPoolInterface) {
+            return;
+        }
+
+        $childPrefix = $memoKey . $this->getHierarchySeparator();
+        foreach (array_keys($this->memo) as $existingMemoKey) {
+            if (strpos($existingMemoKey, $childPrefix) === 0) {
+                unset($this->memo[$existingMemoKey]);
+            }
+        }
     }
 
     /**
@@ -360,6 +511,42 @@ abstract class AlternativeCacheStore extends TaggableStore
             $item->setTags($tags);
         }
         return $item;
+    }
+
+    private function manyWithTags(array $keys, ?array $tags): array
+    {
+        $results = [];
+        $misses = [];
+        $missStorageKeys = [];
+
+        foreach ($keys as $key) {
+            $memoKey = $this->itemKey($key);
+            if (array_key_exists($memoKey, $this->memo)) {
+                $results[$key] = $this->memo[$memoKey]['value'];
+                continue;
+            }
+
+            $results[$key] = null;
+            $misses[$memoKey] = $key;
+            $missStorageKeys[] = $memoKey;
+        }
+
+        if (!empty($missStorageKeys)) {
+            $items = $this->getWrappedConnection()->getItems($missStorageKeys);
+            foreach ($items as $memoKey => $item) {
+                $value = $this->decodeItem($item);
+                $originalKey = $misses[$memoKey];
+                $results[$originalKey] = $value;
+                if ($value !== null) {
+                    $this->memo[$memoKey] = [
+                        'value' => $value,
+                        'tags' => $tags ?? [],
+                    ];
+                }
+            }
+        }
+
+        return $results;
     }
 
     /**

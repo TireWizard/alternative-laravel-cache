@@ -17,7 +17,10 @@ class AlternativeTagSet extends TagSet
 
     public function reset(): void
     {
-        $this->store->getWrappedConnection()->invalidateTags(array_map([$this, 'tagKey'], $this->names));
+        $tags = array_map([$this, 'tagKey'], $this->names);
+        if ($this->store->getWrappedConnection()->invalidateTags($tags)) {
+            $this->store->purgeMemoByTags($tags);
+        }
     }
 
     public function getNamespace()
@@ -33,7 +36,9 @@ class AlternativeTagSet extends TagSet
     public function resetTag($name): string
     {
         $key = $this->tagKey($name);
-        $this->store->getWrappedConnection()->invalidateTag($key);
+        if ($this->store->getWrappedConnection()->invalidateTag($key)) {
+            $this->store->purgeMemoByTags([$key]);
+        }
         return $key;
     }
 
